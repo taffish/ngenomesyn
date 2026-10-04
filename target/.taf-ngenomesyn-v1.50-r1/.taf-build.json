@@ -1,0 +1,6 @@
+{
+  "artifact": "taf-ngenomesyn-v1.50-r1",
+  "schema": "taffish.build/v1",
+  "source_sha256": "7027f1c5317b5f8f0edd0b9d98d3487232943c90a9a37dd9cbb27cc50fe93a89",
+  "wrapper_sha256": "5e7767de26f4dd4e4f63d7ea1f793fb17027ce78a67afd71a84c1bfca9a3ee6a"
+}

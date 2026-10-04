@@ -1,89 +1,77 @@
-taf-ngenomesyn 1.43-r1
+ngenomesyn 1.50-r1
 
-TAFFISH wrapper for NGenomeSyn, an easy-to-use toolkit for drawing
-publication-ready syntenic relationships across multiple genomes.
+Purpose:
+  Draw genome synteny from chromosome lengths and links, or edit the figure
+  interactively with the official NGenomeSyn desktop in your browser.
 
 Usage:
-  taf-ngenomesyn [TAF-APP-OPTION]
-  taf-ngenomesyn [NGENOMESYN-OPTION] [NGENOMESYN-ARGS...]
-  taf-ngenomesyn [COMMAND] [ARGS...]
-
-TAF app options:
-  -h, --help       Show this help text
-  -v, --version    Show package and command version
-  --compile        Print generated shell code instead of running it
-  --               Stop parsing TAFFISH wrapper options
-
-Wrapper-aware calls:
-  taf-ngenomesyn -help
-  taf-ngenomesyn -InConf in.conf -OutPut out
-
-Upstream commands:
+  taf-ngenomesyn -InConf in.conf -OutPut figure
+  taf-ngenomesyn -InConf in.conf -OutPut figure -NoPng
   taf-ngenomesyn NGenomeSyn -help
-  taf-ngenomesyn NGenomeSyn -InConf in.conf -OutPut out
   taf-ngenomesyn GetTwoGenomeSyn -help
-  taf-ngenomesyn GetTwoGenomeSyn Paf2Link in.paf 5000 links.tsv
-  taf-ngenomesyn GetTwoGenomeSyn Coords2Link in.coords 5000 links.tsv
-  taf-ngenomesyn GetTwoGenomeSyn Syri2Link syri.out 5000 links.tsv
-  taf-ngenomesyn minimap2 --version
-  taf-ngenomesyn nucmer -V
+  taf-ngenomesyn ngenomesyn-gui --help
 
-Recommended examples:
-  taf-ngenomesyn -InConf in.conf -OutPut out
-  taf-ngenomesyn -InConf in.conf -OutPut out.svg -NoPng
+Prepare links:
   taf-ngenomesyn GetTwoGenomeSyn Paf2Link alignments.paf 5000 links.tsv
-  taf-ngenomesyn GetTwoGenomeSyn -InGenomeA refA.fa -InGenomeB refB.fa -OutPrefix pair -MappingBin minimap2 -NumThreads 4
+  taf-ngenomesyn GetTwoGenomeSyn Coords2Link alignments.coords 5000 links.tsv
+  taf-ngenomesyn GetTwoGenomeSyn -InGenomeA A.fa -InGenomeB B.fa \
+    -OutPrefix pair -MappingBin minimap2 -NumThreads 4
+  Use -MappingBin mummer for the bundled MUMmer4 route.
+  For small genomes, set -MinLenA/-MinLenB below their chromosome lengths.
 
-Core NGenomeSyn config keys:
-  SetParaFor = global
-  GenomeInfoFile1=genomeA.len
-  GenomeInfoFile2=genomeB.len
-  LinkFileRef1VsRef2=links.tsv
+Inputs and outputs:
+  in.conf names genome length files (chromosome start end) and link files
+  (chrA startA endA chrB startB endB, optional style fields).
+  CLI relative paths are relative to your current working directory.
+  Outputs: figure.svg and figure.png; -NoPng creates only SVG.
+  GUI: open a config, choose output directory, Run, then export SVG/PNG/PDF.
+  Keep input and output paths under your mounted working directory.
 
-Input formats:
-  genome length rows: chromosome start end
-  link rows:          chrA startA endA chrB startB endB [style=value ...]
+GUI with Docker:
+  TAFFISH_CONTAINER_BACKEND=docker \
+  TAFFISH_DOCKER_RUN_ARGS="-p 127.0.0.1:8765:5800" \
+    taf-ngenomesyn ngenomesyn-gui --conf in.conf --outdir results --host-port 8765
 
-Outputs:
-  OUT.svg             SVG plot
-  OUT.png             PNG plot when convert succeeds
+GUI with Podman:
+  TAFFISH_CONTAINER_BACKEND=podman \
+  TAFFISH_PODMAN_RUN_ARGS="-p 127.0.0.1:8765:5800" \
+    taf-ngenomesyn ngenomesyn-gui --conf in.conf --outdir results --host-port 8765
 
-Bundled upstream distribution:
-  /opt/ngenomesyn
+GUI with Apptainer (native Linux):
+  TAFFISH_CONTAINER_BACKEND=apptainer \
+    taf-ngenomesyn ngenomesyn-gui --conf in.conf --outdir results \
+      --bind-address 127.0.0.1 --port 8765 --host-port 8765
+  No port mapping: Apptainer shares host networking.
+  If another session uses the ports/display, select unused --vnc-port 5902,
+  --display :2 and --port; never delete someone else's X lock/socket.
 
-Bundled helper runtime:
-  Perl SVG and Switch modules
-  ImageMagick convert
-  librsvg rsvg-convert
-  Minimap2
-  MUMmer4 nucmer, delta-filter, show-coords
-  gzip
+GUI tasks and stopping:
+  Wait for "ngenomesyn-gui: ready", then open the printed host URL.
+  Omit --conf to start with an empty project. --geometry 1440x900 sets desktop
+  size (minimum 1200x768); smaller browsers can use resize=scale. Browser
+  scaling does not change the virtual desktop or application layout.
+  Ctrl-C stops all session components; logs are in the printed private /tmp
+  directory (ephemeral in Docker/Podman). Save figures/configs to --outdir.
+  Sessions use fresh preferences/cache; saved configs and figures persist.
+  SSH access: ssh -N -L 8765:127.0.0.1:8765 user@server
+  Open http://127.0.0.1:8765/vnc.html?autoconnect=1&resize=scale locally.
+  There is no password or TLS. Bind host access to loopback; use SSH remotely.
 
-Notes:
-  - taf-ngenomesyn --help and taf-ngenomesyn --version are handled by the
-    TAFFISH command wrapper. Use taf-ngenomesyn -help or taf-ngenomesyn
-    NGenomeSyn -help for upstream NGenomeSyn help.
-  - Option-leading calls are forwarded to the default NGenomeSyn command, so
-    taf-ngenomesyn -InConf in.conf -OutPut out is the concise normal form.
-  - For helper commands, name the helper explicitly, such as
-    taf-ngenomesyn GetTwoGenomeSyn Paf2Link alignments.paf 5000 links.tsv.
-  - NGenomeSyn configuration files often use relative paths. Keep input files
-    under the current working directory, or use absolute paths visible inside
-    the container backend.
-  - NGenomeSyn writes SVG and PNG by default. Use -NoPng or NoPng=1 in the
-    global config when only SVG output is wanted.
-  - The image bundles Minimap2 and MUMmer4 for GetTwoGenomeSyn.pl. It does not
-    bundle MCScanX, SyRI, or other optional upstream preparation tools.
-  - Upstream v1.43 returns status 1 after successful render paths; this image
-    applies a minimal exit-status patch so completed SVG/PNG writes return 0.
+Immediate notes:
+  Wrapper arguments containing spaces may require literal inner quotes:
+    taf-ngenomesyn ngenomesyn-gui --outdir '"results with spaces"'
+  Use simple paths for the upstream pairwise/gzip shell helpers.
+  PNG failure is reported as nonzero; inspect SVG and logs if conversion fails.
+  No reference/model download is required. Supply your own scientifically
+  appropriate genomes and alignments. No GPU is required.
+  Upstream preparation formats do not imply bundled SyRI or MCScanX executables.
 
-Container:
-  image: ghcr.io/taffish/ngenomesyn:1.43-r1
-  supported backends: apptainer, podman, docker
-  supported platforms: linux/amd64, linux/arm64
+Wrapper options:
+  taf-ngenomesyn --help       This task-oriented manual.
+  taf-ngenomesyn --version    Package identity (not a separate engine flag).
+  taf-ngenomesyn --compile    Generated shell.
+  taf-ngenomesyn -- -help     Forward option-leading help to NGenomeSyn.
 
-Upstream:
-  project: NGenomeSyn
-  source: https://github.com/hewm2008/NGenomeSyn
-  release: https://github.com/hewm2008/NGenomeSyn/releases/tag/v1.43
-  citation: He et al. 2023, doi:10.1093/bioinformatics/btad121
+More help:
+  taf-ngenomesyn ngenomesyn-gui --help
+  https://github.com/taffish/ngenomesyn

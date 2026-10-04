@@ -1,0 +1,75 @@
+#!/opt/gui/bin/python3
+"""独立、离线、可用于只读 SIF 的微型探针；每次调用使用全新私有 scratch。"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def run(args, *, expected=0, **kwargs):
+    result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90, **kwargs)
+    assert result.returncode == expected, (args, result.returncode, result.stdout)
+    return result.stdout
+
+
+def main(mode):
+    if mode == 'identity':
+        assert 'Version:1.50' in run(['NGenomeSyn', '-help'], expected=1)
+        assert 'Version:1.43' in run(['GetTwoGenomeSyn', '-help'], expected=1)
+        assert run(['nucmer', '-V']).strip().endswith('4.0.1')
+        run(['minimap2', '--version'])
+        run(['perl', '-MSVG', '-MSwitch', '-e', '1'])
+        assert 'ImageMagick' in run(['convert', '-version'])
+        run(['rsvg-convert', '--version'])
+        return
+    if mode == 'imports':
+        import PySide6
+        from PySide6 import QtCore, QtGui, QtWidgets, QtSvg, QtSvgWidgets
+        sys.path.insert(0, '/opt/ngenomesyn')
+        from gui.ui.main_window import MainWindow
+        assert PySide6.__version__ == '6.7.3'
+        return
+    with tempfile.TemporaryDirectory(prefix='ngenomesyn-smoke-') as scratch:
+        root = Path(scratch)
+        os.chmod(root, 0o700)
+        shutil.copytree('/usr/share/ngenomesyn-testdata', root / 'input')
+        os.chdir(root / 'input')
+        if mode == 'plot':
+            run(['NGenomeSyn', '-InConf', 'in.conf', '-OutPut', 'out'])
+            assert '<svg' in Path('out.svg').read_text()
+            assert Path('out.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
+            run(['NGenomeSyn', '-InConf', 'in.conf', '-OutPut', 'svg only', '-NoPng'])
+            assert Path('svg only.svg').stat().st_size > 500
+        elif mode == 'png-failure':
+            Path('broken.png').mkdir()
+            result = subprocess.run(['NGenomeSyn', '-InConf', 'in.conf', '-OutPut', 'broken'], capture_output=True, text=True, timeout=90)
+            assert result.returncode != 0 and 'PNG conversion failed' in result.stderr, result
+        elif mode == 'links':
+            Path('toy.paf').write_text('q1\t1000\t10\t120\t+\tt1\t2000\t20\t130\t110\t110\t60\nq2\t1000\t10\t40\t-\tt2\t2000\t300\t330\t30\t30\t60\n')
+            run(['GetTwoGenomeSyn', 'Paf2Link', 'toy.paf', '50', 'toy.link'])
+            assert 'q1' in Path('toy.link').read_text() and 'q2' not in Path('toy.link').read_text()
+        elif mode == 'mapping':
+            import random
+            rng = random.Random(150)
+            sequence = ''.join(rng.choice('ACGT') for _ in range(12000))
+            Path('a.fa').write_text('>chrA\n' + sequence + '\n')
+            Path('b.fa').write_text('>chrB\n' + sequence + '\n')
+            for mapper in ('minimap2', 'mummer'):
+                run(['GetTwoGenomeSyn', '-InGenomeA', 'a.fa', '-InGenomeB', 'b.fa', '-OutPrefix', mapper,
+                     '-MappingBin', mapper, '-NumThreads', '1', '-MinAlnLen', '100', '-MinLenA', '100', '-MinLenB', '100'])
+                outputs = list(Path('.').glob(mapper + '*'))
+                assert any(p.is_file() and 'chrA' in p.read_text(errors='ignore') and 'chrB' in p.read_text(errors='ignore') for p in outputs), outputs
+        elif mode.startswith('gui-'):
+            result = subprocess.run(['/opt/gui/bin/python3', '/usr/local/libexec/ngenomesyn/gui-test.py', mode[4:], str(root)], timeout=150)
+            assert result.returncode == 0, result.returncode
+        else:
+            raise ValueError('unknown probe: ' + mode)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 2:
+        sys.exit('Usage: ngenomesyn-smoke identity|imports|plot|png-failure|links|mapping|gui-export|gui-session|gui-term|gui-hup|gui-early|gui-early-term|gui-wm-start-fail|gui-wm-stop-fail|gui-port-occupied|gui-endpoint-occupied|gui-xvfb-forced|gui-rfb-negative|gui-restart|gui-geometry-min|gui-geometry-invalid')
+    main(sys.argv[1])
+    print('PASS ' + sys.argv[1], flush=True)
