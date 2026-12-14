@@ -28,6 +28,9 @@ def main(mode):
         import PySide6
         from PySide6 import QtCore, QtGui, QtWidgets, QtSvg, QtSvgWidgets
         sys.path.insert(0, '/opt/ngenomesyn')
+        from gui import GUI_VERSION
+        from gui.theme import apply_theme
+        assert GUI_VERSION == '1.50B'
         from gui.ui.main_window import MainWindow
         assert PySide6.__version__ == '6.7.3'
         return
@@ -42,6 +45,14 @@ def main(mode):
             assert Path('out.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
             run(['NGenomeSyn', '-InConf', 'in.conf', '-OutPut', 'svg only', '-NoPng'])
             assert Path('svg only.svg').stat().st_size > 500
+            Path('ma.svg').write_bytes(b'keep')
+            run(['NGenomeSyn', '-InConf', 'in.conf', '-OutPut', 'mapsvg', '-NoPng'])
+            assert Path('ma.svg').read_bytes() == b'keep'
+            assert Path('mapsvg.svg').read_bytes() == Path('out.svg').read_bytes()
+            for missing in ('a.len', 'ab.link'):
+                Path('broken.conf').write_text(Path('in.conf').read_text().replace(missing, 'absent'))
+                message = run(['NGenomeSyn', '-InConf', 'broken.conf', '-OutPut', 'bad', '-NoPng'], expected=1)
+                assert 'absent' in message and not Path('bad.svg').exists()
         elif mode == 'png-failure':
             Path('broken.png').mkdir()
             result = subprocess.run(['NGenomeSyn', '-InConf', 'in.conf', '-OutPut', 'broken'], capture_output=True, text=True, timeout=90)
@@ -49,7 +60,16 @@ def main(mode):
         elif mode == 'links':
             Path('toy.paf').write_text('q1\t1000\t10\t120\t+\tt1\t2000\t20\t130\t110\t110\t60\nq2\t1000\t10\t40\t-\tt2\t2000\t300\t330\t30\t30\t60\n')
             run(['GetTwoGenomeSyn', 'Paf2Link', 'toy.paf', '50', 'toy.link'])
-            assert 'q1' in Path('toy.link').read_text() and 'q2' not in Path('toy.link').read_text()
+            assert Path('toy.link').read_text() == 'q1\t10\t120\tt1\t20\t130\n'
+            Path('bad.gz').write_bytes(b'not gzip')
+            for mode in ('Paf2Link', 'Coords2Link', 'Syri2Link'):
+                for source in ('absent', 'bad.gz'):
+                    p = subprocess.run(['GetTwoGenomeSyn', mode, source, '50', 'toy.link'],
+                                       capture_output=True, timeout=30)
+                    assert p.returncode != 0 and p.stderr, p
+                    assert Path('toy.link').read_text() == 'q1\t10\t120\tt1\t20\t130\n'
+            run(['GetTwoGenomeSyn', 'Paf2Link', 'toy.paf', '111', 'toy.link'])
+            assert Path('toy.link').read_bytes() == b''
         elif mode == 'mapping':
             import random
             rng = random.Random(150)

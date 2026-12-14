@@ -4,6 +4,8 @@ import argparse
 import importlib.util
 import json
 import os
+import pwd
+import shutil
 from pathlib import Path
 import re
 import resource
@@ -18,14 +20,30 @@ import urllib.request
 import uuid
 
 
+class DiscardOutput:
+    """Avoid failed stream finalization overriding the intended exit status."""
+    def write(self, text):
+        return len(text)
+
+    def flush(self):
+        pass
+
+
 def emit(message):
+    output = sys.stderr if isinstance(sys.stdout, DiscardOutput) else sys.stdout
     try:
-        print('ngenomesyn-gui: ' + message, flush=True)
-    except OSError as error:
-        if error.errno not in (5, 32):
-            raise
-        # 终端已经关闭时仍须完成子进程清理，日志输出不能中断 finally。
-        sys.stdout = open(os.devnull, 'w')
+        print('ngenomesyn-gui: ' + message, file=output, flush=True)
+    except (OSError, ValueError):
+        # Unavailable output (closed pipe, full disk or I/O failure) must never
+        # interrupt child cleanup or replace the session's signal exit status.
+        sys.stdout = DiscardOutput()
+        if output is sys.stderr:
+            sys.stderr = DiscardOutput()
+            return
+        try:
+            print('ngenomesyn-gui: ' + message, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            sys.stderr = DiscardOutput()
 
 
 def arguments():
@@ -49,7 +67,7 @@ def arguments():
     a.width, a.height = map(int, match.groups())
     if not 1200 <= a.width <= 3840 or not 768 <= a.height <= 2160:
         p.error('desktop bounds: width 1200..3840, height 768..2160; smaller browsers can use resize=scale')
-    if any(not 1024 <= port <= 65535 for port in (a.port, a.vnc_port, a.host_port or a.port)) or a.port == a.vnc_port:
+    if any(not 1024 <= port <= 65535 for port in (a.port, a.vnc_port, a.host_port if a.host_port is not None else a.port)) or a.port == a.vnc_port:
         p.error('use distinct unprivileged HTTP/VNC ports')
     if not 1 <= a.startup_timeout <= 300:
         p.error('startup timeout must be 1..300 seconds')
@@ -57,10 +75,17 @@ def arguments():
         p.error('url-host must be a hostname or IPv4 address')
     a.outdir = a.outdir.resolve()
     if a.conf:
-        a.conf = a.conf.resolve(strict=True)
+        a.conf = a.conf.resolve()
         if not a.conf.is_file():
-            p.error('conf must be a file')
+            p.error('conf must be an existing file')
     return a
+
+
+DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+
+
+def identity(info):
+    return (info.st_dev, info.st_ino, info.st_uid, stat.S_IFMT(info.st_mode))
 
 
 class Session:
@@ -68,16 +93,20 @@ class Session:
         self.a = args
         self.stopping = 0
         self.children = {}
+        self.generations = {}
+        self.cleaned = False
+        self.scratch = {}
         self.logs = []
         self.endpoints = {}
-        self.root = Path(tempfile.mkdtemp(prefix='ngenomesyn-gui-'))
-        os.chmod(self.root, 0o700)
+        self.root = Path(tempfile.mkdtemp(prefix='ngenomesyn-gui-', dir='/tmp'))
+        self.root_id = identity(self.root.lstat())
         self.token = uuid.uuid4().hex
         self.env = os.environ.copy()
         for key, name in [('HOME', 'home'), ('XDG_CONFIG_HOME', 'config'), ('XDG_CACHE_HOME', 'cache'),
                           ('XDG_RUNTIME_DIR', 'runtime'), ('TMPDIR', 'tmp')]:
             path = self.root / name
             path.mkdir(mode=0o700)
+            self.scratch[name] = identity(path.lstat())
             self.env[key] = str(path)
         self.env.update(DISPLAY=args.display, TMP=self.env['TMPDIR'], TEMP=self.env['TMPDIR'],
                         TAFFISH_NGS_GUI_OUTDIR=str(args.outdir), PYTHONDONTWRITEBYTECODE='1')
@@ -105,16 +134,32 @@ class Session:
                                  stderr=subprocess.STDOUT, start_new_session=True,
                                  umask=0o022 if name == 'app' else -1)
         self.children[name] = child
+        try:
+            self.generations[child.pid] = Path(f'/proc/{child.pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+        except FileNotFoundError:
+            self.generations[child.pid] = None
         (self.root / 'processes.json').write_text(json.dumps({k: v.pid for k, v in self.children.items()}))
         if self.stopping:
             raise InterruptedError()
 
-    def check(self):
+    def check(self, allow_app_exit=False):
         if self.stopping:
             raise InterruptedError()
+        # Sample the application first, but accept a normal Quit only after all
+        # critical support processes have been checked in this observation cycle.
+        # Startup remains strict: even app exit 0 before ready is a failure.
+        app = self.children.get('app') if allow_app_exit else None
+        app_status = app.poll() if app is not None else None
         for name, child in self.children.items():
+            if allow_app_exit and name == 'app':
+                continue
             if child.poll() is not None:
                 raise RuntimeError(f'{name} exited ({child.returncode}); log: {self.root / (name + ".log")}')
+        if self.stopping:
+            raise InterruptedError()
+        if app_status not in (None, 0):
+            raise RuntimeError(f'app exited ({app_status}); log: {self.root / "app.log"}')
+        return app_status
 
     def run(self, argv):
         return subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=3)
@@ -128,12 +173,18 @@ class Session:
         sock = Path('/tmp/.X11-unix/X' + number)
         try:
             ls = lock.lstat()
-            if not stat.S_ISREG(ls.st_mode) or int(lock.read_text().strip()) != child.pid:
+            if not stat.S_ISREG(ls.st_mode) or ls.st_uid != os.getuid():
                 return
-            self.endpoints[str(lock)] = (ls.st_dev, ls.st_ino)
+            fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as file:
+                if identity(os.fstat(fd)) != identity(ls) or int(file.read(64).strip()) != child.pid:
+                    return
+            if child.poll() is not None:
+                return
+            self.endpoints.setdefault(str(lock), (identity(lock.parent.lstat()), identity(ls)))
             ss = sock.lstat()
-            if stat.S_ISSOCK(ss.st_mode):
-                self.endpoints[str(sock)] = (ss.st_dev, ss.st_ino)
+            if stat.S_ISSOCK(ss.st_mode) and ss.st_uid == os.getuid() and stat.S_ISDIR(sock.parent.lstat().st_mode):
+                self.endpoints.setdefault(str(sock), (identity(sock.parent.lstat()), identity(ss)))
         except (OSError, ValueError):
             pass
 
@@ -181,8 +232,8 @@ class Session:
         emit(f'starting; logs: {self.root}')
         url = f'http://{a.url_host}:{a.host_port or a.port}/vnc.html?autoconnect=1&resize=scale'
         emit(f'host URL: {url}')
-        emit(f'SSH: ssh -L {a.host_port or a.port}:127.0.0.1:{a.host_port or a.port} USER@HOST')
-        emit('Ctrl-C stops this session; no authentication: publish HTTP only on host loopback.')
+        emit(f'SSH: ssh -N -L {a.host_port or a.port}:127.0.0.1:{a.host_port or a.port} USER@HOST')
+        emit('Ctrl-C stops this session; no authentication or TLS: publish HTTP only on host loopback.')
         # 持久输出使用通常的可读权限；私有 HOME/XDG/log 根仍是 0700。
         private_mask = os.umask(0o022)
         try:
@@ -202,6 +253,7 @@ class Session:
                 probe.bind((host, port))
         web = self.root / 'web'
         web.mkdir(mode=0o700)
+        self.scratch['web'] = identity(web.lstat())
         for source in Path('/usr/share/novnc').iterdir():
             (web / source.name).symlink_to(source)
         (web / 'session-id').write_text(self.token)
@@ -221,8 +273,16 @@ class Session:
                            '-forever', '-shared', '-nopw', '-noxdamage', '-noxrecord', '-quiet'])
         self.start('bridge', ['/usr/bin/websockify', '--web', str(web),
                               a.bind_address + ':' + str(a.port), '127.0.0.1:' + str(a.vnc_port)])
-        self.start('app', ['dbus-run-session', '--', '/opt/gui/bin/python3',
-                          '/usr/local/libexec/ngenomesyn/ngenomesyn-desktop.py'])
+        desktop = ['/opt/gui/bin/python3', '/usr/local/libexec/ngenomesyn/ngenomesyn-desktop.py']
+        try:
+            pwd.getpwuid(os.getuid())
+        except KeyError:
+            # A container can be run as an unmapped UID. The Qt editor does not
+            # require a session bus, but dbus-run-session requires an account.
+            self.env['DBUS_SESSION_BUS_ADDRESS'] = 'disabled:'
+        else:
+            desktop = ['dbus-run-session', '--', *desktop]
+        self.start('app', desktop)
         spec = importlib.util.spec_from_file_location('rfb', '/usr/local/libexec/ngenomesyn/rfb-probe.py')
         rfb = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(rfb)
@@ -244,53 +304,200 @@ class Session:
                 raise RuntimeError('GUI readiness timeout; inspect component logs')
             time.sleep(0.1)
         emit(f'ready; {url}; desktop={a.geometry}; geometry={self.root / "geometry.json"}')
-        while True:
-            if self.stopping:
-                raise InterruptedError()
-            app = self.children['app']
-            if app.poll() == 0:
-                return 0
-            self.check()
+        while self.check(allow_app_exit=True) is None:
             time.sleep(0.1)
+        return 0
 
     def cleanup(self):
+        if self.root is None or self.cleaned:
+            return
         emit(f'stopping; logs: {self.root}')
-        # 最早 INT 可能先于 Xvfb 的 socket 创建；有限等待并只记录 PID 归属匹配的端点。
-        if 'xvfb' in self.children and not self.endpoints:
-            for _ in range(10):
-                self.capture_endpoints()
-                if self.endpoints or self.children['xvfb'].poll() is not None:
-                    break
-                time.sleep(0.05)
-        for child in reversed(list(self.children.values())):
+        errors = []
+
+        def failed(message):
+            if message not in errors:
+                errors.append(message)
+                emit('ERROR: cleanup: ' + message)
+
+        # Early signals may precede X sockets; capture only owned endpoints.
+        if 'xvfb' in self.children and len(self.endpoints) < 2:
             try:
-                os.killpg(child.pid, signal.SIGTERM)
+                for _ in range(10):
+                    self.capture_endpoints()
+                    if len(self.endpoints) == 2 or self.children['xvfb'].poll() is not None:
+                        break
+                    time.sleep(0.05)
+            except OSError as error:
+                failed(f'capture endpoints: {error}')
+
+        def owned_group(child):
+            generation = self.generations.get(child.pid)
+            if child.pid <= 1:
+                failed('invalid group identity')
+                return False
+            # A known process generation or an inherited private HOME proves
+            # ownership even when the original group leader has already exited.
+            owned = False
+            unreadable = False
+            try:
+                processes = list(Path('/proc').iterdir())
+            except OSError as error:
+                failed(f'cannot inspect process groups: {error}')
+                return False
+            for proc in processes:
+                if not proc.name.isdigit():
+                    continue
+                member = False
+                try:
+                    fields = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
+                    if fields[0] == 'Z' or int(fields[2]) != child.pid or int(fields[3]) != child.pid:
+                        continue
+                    member = True
+                    if generation is None:
+                        failed(f'process group {child.pid} has no recorded generation; not signalled')
+                        return False
+                    if int(proc.name) == child.pid and fields[19] == generation:
+                        owned = True
+                        continue
+                    try:
+                        inherited = ('HOME=' + self.env['HOME']).encode() in (proc / 'environ').read_bytes().split(b'\0')
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    except PermissionError:
+                        # Linux can deny environ while a process is exiting.
+                        # Only absence or a same-generation zombie proves that
+                        # this observed member no longer needs a signal.
+                        exited = False
+                        for attempt in range(3):
+                            try:
+                                latest = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
+                            except (FileNotFoundError, ProcessLookupError):
+                                exited = True
+                                break
+                            if (latest[19], latest[2], latest[3]) != (fields[19], fields[2], fields[3]):
+                                break
+                            if latest[0] == 'Z':
+                                exited = True
+                                break
+                            if attempt < 2:
+                                time.sleep(0.02)
+                        if exited:
+                            continue
+                        raise
+                    if int(fields[19]) >= int(generation) and inherited:
+                        owned = True
+                    else:
+                        failed(f'process group {child.pid} contains an unverified member {proc.name}; not signalled')
+                        return False
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                except (OSError, ValueError, IndexError) as error:
+                    # An unrelated process may be unreadable. A live direct
+                    # child is checked below; never infer ownership from that.
+                    if member or int(proc.name) == child.pid:
+                        failed(f'cannot verify child {child.pid} identity at {proc}: {type(error).__name__}: {error}')
+                        return False
+                    unreadable = True
+            if unreadable and not owned:
+                # A hidden member must not be mistaken for an absent group.
+                # Signal 0 only probes existence; it never terminates a process.
+                try:
+                    os.killpg(child.pid, 0)
+                except ProcessLookupError:
+                    pass
+                except OSError as error:
+                    failed(f'cannot verify process group {child.pid} is absent: {error}')
+                else:
+                    failed(f'cannot verify process group {child.pid} is absent; unreadable process identity')
+            return owned
+
+        def stop_group(child, sig):
+            try:
+                if owned_group(child):
+                    os.killpg(child.pid, sig)
+                # An exiting process can have no live /proc member before
+                # waitpid reports its status. Do not signal unverified groups;
+                # the bounded wait and final group check below still fail if
+                # a child or descendant remains alive.
             except ProcessLookupError:
-                pass
+                pass  # The verified group exited between inspection and signal.
+            except OSError as error:
+                failed(f'signal {sig} to group {child.pid}: {error}')
+
+        for child in reversed(list(self.children.values())):
+            stop_group(child, signal.SIGTERM)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and any(c.poll() is None for c in self.children.values()):
             time.sleep(0.05)
         for child in self.children.values():
+            stop_group(child, signal.SIGKILL)
             try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            child.wait(timeout=2)
-        for name, identity in self.endpoints.items():
-            path = Path(name)
-            try:
-                info = path.lstat()
-                if (info.st_dev, info.st_ino) == identity:
-                    path.unlink()
-            except FileNotFoundError:
-                pass
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                failed(f'child {child.pid} did not stop within timeout')
+            except OSError as error:
+                failed(f'wait for child {child.pid}: {error}')
+            # wait() reaps only the direct child, not its surviving descendants.
+            deadline = time.monotonic() + 2
+            while owned_group(child):
+                if time.monotonic() >= deadline:
+                    failed(f'process group {child.pid} did not stop within timeout')
+                    break
+                time.sleep(0.05)
+        if not errors:
+            for name, (parent_id, object_id) in self.endpoints.items():
+                path = Path(name)
+                try:
+                    parent = os.open(path.parent, DIRECTORY)
+                    try:
+                        if identity(os.fstat(parent)) != parent_id:
+                            raise RuntimeError('parent changed')
+                        info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                        if identity(info) != object_id:
+                            raise RuntimeError('identity changed')
+                        os.unlink(path.name, dir_fd=parent)
+                    finally:
+                        os.close(parent)
+                except FileNotFoundError:
+                    pass
+                except (RuntimeError, OSError) as error:
+                    failed(f'endpoint {path}: {error}')
         for log in self.logs:
-            log.close()
-        emit('stopped; owned process groups and display endpoints cleaned')
+            try:
+                log.close()
+            except OSError as error:
+                failed(f'close log: {error}')
+        if errors:
+            raise RuntimeError('; '.join(errors) + f'; retained for diagnosis: {self.root}')
+        self.clear_scratch()
+        self.cleaned = True
+        emit('stopped; owned process groups and display endpoints cleaned; private logs retained')
+
+    def clear_scratch(self):
+        # Do not move or recursively remove the session root or any diagnostic
+        # file. Remove only directories this run made under the private root.
+        if not shutil.rmtree.avoids_symlink_attacks:
+            raise RuntimeError('safe directory removal not available')
+        if identity(self.root.lstat()) != self.root_id:
+            raise RuntimeError('session root changed')
+        fd = os.open(self.root, DIRECTORY)
+        try:
+            def verify(name):
+                if identity(os.fstat(fd)) != self.root_id or identity(self.root.lstat()) != self.root_id:
+                    raise RuntimeError('session root changed')
+                if identity(os.stat(name, dir_fd=fd, follow_symlinks=False)) != self.scratch[name]:
+                    raise RuntimeError(f'private directory changed: {name}')
+            for name in self.scratch:
+                verify(name)
+            for name in list(self.scratch):
+                verify(name)
+                shutil.rmtree(name, dir_fd=fd)
+                del self.scratch[name]
+        finally:
+            os.close(fd)
 
 
 def main():
-    os.umask(0o077)
     session = Session(arguments())
     result = 1
     try:
@@ -301,10 +508,21 @@ def main():
         emit(f'ERROR: {error}')
         for name in session.children:
             path = session.root / (name + '.log')
-            tail = path.read_text(errors='replace').splitlines()[-10:]
-            emit(f'{name} log tail:\n' + '\n'.join(tail))
+            try:
+                tail = path.read_text(errors='replace').splitlines()[-10:]
+                emit(f'{name} log tail:\n' + '\n'.join(tail))
+            except OSError as error:
+                emit(f'{name} diagnostic unavailable: {error}')
     finally:
-        session.cleanup()
+        before_cleanup = result
+        try:
+            session.cleanup()
+        except Exception as error:
+            emit(f'ERROR: cleanup incomplete: {error}')
+            if result == 0:
+                result = 1
+        if session.stopping and before_cleanup == 0:
+            result = 128 + session.stopping
     return result
 
 

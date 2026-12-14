@@ -6,14 +6,14 @@ from pathlib import Path
 sys.path.insert(0, '/opt/ngenomesyn')
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
-from gui.theme import apply_system_theme
+from gui.theme import apply_theme
 from gui.ui.main_window import MainWindow
 from gui.core.conf_io import ConfModel
 
 app = QApplication(sys.argv)
 app.setApplicationName('NGenomeSyn')
 app.setOrganizationName('NGenomeSyn')
-apply_system_theme(app)
+apply_theme(app, 'system')
 win = MainWindow()
 out = Path(os.environ['TAFFISH_NGS_GUI_OUTDIR'])
 conf = os.environ.get('TAFFISH_NGS_GUI_CONF')

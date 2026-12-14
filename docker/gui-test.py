@@ -16,6 +16,8 @@ def export(root):
                       XDG_CONFIG_HOME=str(root / 'config'), XDG_CACHE_HOME=str(root / 'cache'), HOME=str(root))
     sys.path.insert(0, '/opt/ngenomesyn')
     from PySide6.QtWidgets import QApplication
+    from PySide6.QtGui import QImage
+    from gui.theme import apply_theme, current_mode
     from gui.core.conf_io import ConfModel
     from gui.ui.preview import PreviewView
     app = QApplication([])
@@ -26,8 +28,13 @@ def export(root):
     subprocess.run(['NGenomeSyn', '-InConf', str(root / 'input/in.conf'), '-OutPut', str(root / 'figure'), '-NoPng'], cwd=root / 'input', check=True)
     preview = PreviewView()
     assert preview.load_svg(str(root / 'figure.svg'))
+    for mode in ('light', 'system', 'dark'):
+        apply_theme(app, mode)
+        assert current_mode() == mode and preview.has_svg()
     assert preview.export_png(str(root / 'figure.png'), width=640)
     assert preview.export_pdf(str(root / 'figure.pdf'))
+    image = QImage(str(root / 'figure.png'))
+    assert image.width() == 640 and image.pixelColor(0, 0).name() == '#ffffff'
     assert (root / 'figure.png').read_bytes().startswith(b'\x89PNG')
     assert (root / 'figure.pdf').read_bytes().startswith(b'%PDF')
     preview.reset()
@@ -141,6 +148,8 @@ def session(mode, root, ports=None, iteration=0):
         expected = 130 if mode in ('session', 'early') else 143 if mode in ('term', 'early-term', 'xvfb-forced', 'hup', 'restart', 'geometry-min') else 1
         assert child.returncode == expected, (child.returncode, expected)
         assert 'stopped; owned process groups' in text
+        for marker in ('host URL:', 'SSH: ssh -N -L', 'Ctrl-C', 'no authentication or TLS'):
+            assert marker in text and (not ready or text.index(marker) < text.index('ready;'))
         if mode in ('wm-start-fail', 'port-occupied', 'endpoint-occupied', 'early', 'early-term'):
             assert not ready, text
         else:
@@ -157,8 +166,7 @@ def session(mode, root, ports=None, iteration=0):
             # 0700 会话根及各 XDG 根，不把第三方内部目录模式误报为公开泄漏。
             for name in ('home', 'config', 'cache', 'runtime', 'tmp', 'web'):
                 item = session_root / name
-                if item.exists():
-                    assert item.stat().st_mode & 0o077 == 0, str(item)
+                assert not os.path.lexists(item), str(item)
             if ready:
                 geom = json.loads((session_root / 'geometry.json').read_text())
                 assert int(geom['WIDTH']) == width - 32 and int(geom['HEIGHT']) == height - 88

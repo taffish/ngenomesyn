@@ -1,31 +1,30 @@
-ngenomesyn 1.50-r1
+ngenomesyn 1.50B-r1
 
 Purpose:
-  Draw genome synteny from chromosome lengths and links, or edit the figure
-  interactively with the official NGenomeSyn desktop in your browser.
+  Draw synteny figures from a config and local tables on the command line,
+  or open the NGenomeSyn desktop in a browser to edit, preview and export.
 
-Usage:
+Quick start: draw a figure
   taf-ngenomesyn -InConf in.conf -OutPut figure
   taf-ngenomesyn -InConf in.conf -OutPut figure -NoPng
-  taf-ngenomesyn NGenomeSyn -help
-  taf-ngenomesyn GetTwoGenomeSyn -help
-  taf-ngenomesyn ngenomesyn-gui --help
+  in.conf names length tables (chromosome start end) and link tables
+  (chrA startA endA chrB startB endB). Supply all files in the mounted tree.
+  CLI paths are relative to the working directory; the desktop resolves
+  references from the config directory. No database download is needed.
+  Look for figure.svg and figure.png. Use -NoPng for SVG alone. A NoPng
+  setting in the config can also suppress PNG. Check the new files.
 
 Prepare links:
   taf-ngenomesyn GetTwoGenomeSyn Paf2Link alignments.paf 5000 links.tsv
   taf-ngenomesyn GetTwoGenomeSyn Coords2Link alignments.coords 5000 links.tsv
+  taf-ngenomesyn GetTwoGenomeSyn Syri2Link syri.out 5000 links.tsv
+  The third argument after GetTwoGenomeSyn is a length cutoff in bases.
+  Use - instead of links.tsv for stdout. Filtering may leave an empty table.
+  To prepare links from FASTA, use simple, trusted filenames and a new prefix:
   taf-ngenomesyn GetTwoGenomeSyn -InGenomeA A.fa -InGenomeB B.fa \
     -OutPrefix pair -MappingBin minimap2 -NumThreads 4
-  Use -MappingBin mummer for the bundled MUMmer4 route.
-  For small genomes, set -MinLenA/-MinLenB below their chromosome lengths.
-
-Inputs and outputs:
-  in.conf names genome length files (chromosome start end) and link files
-  (chrA startA endA chrB startB endB, optional style fields).
-  CLI relative paths are relative to your current working directory.
-  Outputs: figure.svg and figure.png; -NoPng creates only SVG.
-  GUI: open a config, choose output directory, Run, then export SVG/PNG/PDF.
-  Keep input and output paths under your mounted working directory.
+  Use -MappingBin mummer for MUMmer. Set -MinLenA and -MinLenB below
+  the sequence lengths for small inputs. Check pair.link and pair.conf.
 
 GUI with Docker:
   TAFFISH_CONTAINER_BACKEND=docker \
@@ -41,37 +40,32 @@ GUI with Apptainer (native Linux):
   TAFFISH_CONTAINER_BACKEND=apptainer \
     taf-ngenomesyn ngenomesyn-gui --conf in.conf --outdir results \
       --bind-address 127.0.0.1 --port 8765 --host-port 8765
-  No port mapping: Apptainer shares host networking.
-  If another session uses the ports/display, select unused --vnc-port 5902,
-  --display :2 and --port; never delete someone else's X lock/socket.
+  Use unused ports and display; add --vnc-port 5902 --display :2 if needed.
 
-GUI tasks and stopping:
-  Wait for "ngenomesyn-gui: ready", then open the printed host URL.
-  Omit --conf to start with an empty project. --geometry 1440x900 sets desktop
-  size (minimum 1200x768); smaller browsers can use resize=scale. Browser
-  scaling does not change the virtual desktop or application layout.
-  Ctrl-C stops all session components; logs are in the printed private /tmp
-  directory (ephemeral in Docker/Podman). Save figures/configs to --outdir.
-  Sessions use fresh preferences/cache; saved configs and figures persist.
-  SSH access: ssh -N -L 8765:127.0.0.1:8765 user@server
-  Open http://127.0.0.1:8765/vnc.html?autoconnect=1&resize=scale locally.
-  There is no password or TLS. Bind host access to loopback; use SSH remotely.
+Open and stop:
+  Wait for "ngenomesyn-gui: ready", then open the printed URL:
+  http://127.0.0.1:8765/vnc.html?autoconnect=1&resize=scale
+  No password or TLS. Keep access on loopback. For a remote host use:
+  ssh -N -L 8765:127.0.0.1:8765 user@server
+  Omit --conf for a blank project. Choose a fresh output directory:
+  loading a config runs the plot and can replace or remove previous files.
+  Edit, run and export SVG/PNG/PDF. Save your project before Ctrl-C.
+  For a smaller desktop try --geometry 1200x768. Closing the browser tab
+  does not stop the session. See the printed log path if startup fails.
 
 Immediate notes:
-  Wrapper arguments containing spaces may require literal inner quotes:
-    taf-ngenomesyn ngenomesyn-gui --outdir '"results with spaces"'
-  Use simple paths for the upstream pairwise/gzip shell helpers.
-  PNG failure is reported as nonzero; inspect SVG and logs if conversion fails.
-  No reference/model download is required. Supply your own scientifically
-  appropriate genomes and alignments. No GPU is required.
-  Upstream preparation formats do not imply bundled SyRI or MCScanX executables.
-
-Wrapper options:
-  taf-ngenomesyn --help       This task-oriented manual.
-  taf-ngenomesyn --version    Package identity (not a separate engine flag).
-  taf-ngenomesyn --compile    Generated shell.
-  taf-ngenomesyn -- -help     Forward option-leading help to NGenomeSyn.
+  Use trusted configs and simple paths for mapping or compressed plot inputs.
+  Keep outputs separate from inputs. For spaces, pass literal inner quotes:
+  taf-ngenomesyn -InConf in.conf -OutPut '"plot with space"' -NoPng
 
 More help:
+  taf-ngenomesyn NGenomeSyn -help
+  taf-ngenomesyn GetTwoGenomeSyn -help
   taf-ngenomesyn ngenomesyn-gui --help
   https://github.com/taffish/ngenomesyn
+
+Wrapper options:
+  taf-ngenomesyn --help       Show this manual.
+  taf-ngenomesyn --version    Show the package version.
+  taf-ngenomesyn --compile    Print the generated shell.
+  taf-ngenomesyn -- -help     Forward help to NGenomeSyn (exits 1).

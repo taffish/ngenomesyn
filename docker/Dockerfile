@@ -1,7 +1,7 @@
 ARG BASE=debian:12-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251
 FROM ${BASE} AS builder
-ARG NGENOMESYN_VERSION=1.50
-ARG NGENOMESYN_SHA256=7c8018851d1e00b7675ccb9cfa8283dcb3a309ff051e37b3ee07cf487e47a7ab
+ARG NGENOMESYN_VERSION=1.50B
+ARG NGENOMESYN_SHA256=10879a709f70b9d8acd81b37de73a7620b87c06b5fb9e0d8d1f19cd272146e97
 ARG MUMMER_VERSION=4.0.1
 ARG MUMMER_SHA256=bc20ae2701a0b2e323e4e515b7cfa18a0f0cb34a4ff5844b289b2de0154e3d3e
 ENV DEBIAN_FRONTEND=noninteractive
@@ -15,7 +15,7 @@ RUN set -eux; \
     mkdir /opt/ngenomesyn; tar -xzf ngs.tar.gz --strip-components=1 -C /opt/ngenomesyn; \
     python3 patch-upstream.py /opt/ngenomesyn; \
     chmod -R a+rX /opt/ngenomesyn; chmod 0755 /opt/ngenomesyn/bin/NGenomeSyn /opt/ngenomesyn/bin/GetTwoGenomeSyn.pl; \
-    printf '%s\n' "upstream=v${NGENOMESYN_VERSION}" 'commit=130fd7a373b6cba3225f2206888ebc9d7461ffc8' "archive_sha256=${NGENOMESYN_SHA256}" > /opt/ngenomesyn/TAFFISH-SOURCE.txt
+    printf '%s\n' "upstream=v${NGENOMESYN_VERSION}" 'commit=43a4cb3d206ff9e9b96c2144dba327ee06dff39b' "archive_sha256=${NGENOMESYN_SHA256}" > /opt/ngenomesyn/TAFFISH-SOURCE.txt
 RUN set -eux; \
     curl -fL --retry 5 --retry-all-errors "https://github.com/mummer4/mummer/releases/download/v${MUMMER_VERSION}/mummer-${MUMMER_VERSION}.tar.gz" -o mummer.tar.gz; \
     echo "${MUMMER_SHA256}  mummer.tar.gz" | sha256sum -c -; \
